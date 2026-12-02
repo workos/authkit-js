@@ -1,6 +1,7 @@
 import Lock from "../vendor/browser-tabs-lock";
 
-const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
+// HttpClient's REFRESH_REQUEST_TIMEOUT_MS must stay below this value.
+export const DEFAULT_LOCK_TIMEOUT_MS = 10_000;
 
 export function withLock<T>(
   lockName: string,
