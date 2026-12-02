@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.6](https://github.com/workos/authkit-js/compare/v0.20.5...v0.20.6) (2026-12-02)
+
+
+### Bug Fixes
+
+* add fetch timeout to prevent indefinite hangs ([#118](https://github.com/workos/authkit-js/issues/118)) ([8ce55c3](https://github.com/workos/authkit-js/commit/8ce55c3dbe0ae9d6d4041641d224fc7829715801))
+
 ## [0.20.5](https://github.com/workos/authkit-js/compare/v0.20.4...v0.20.5) (2026-10-09)
 
 
