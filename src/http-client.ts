@@ -8,6 +8,16 @@ import { toQueryString } from "./utils";
 
 const DEFAULT_HOSTNAME = "api.workos.com";
 
+// The refresh request runs while this tab holds the cross-tab refresh lock, and
+// other tabs only wait DEFAULT_LOCK_TIMEOUT_MS (10 seconds, in ./utils/locking)
+// for that lock before failing with a RefreshTimeoutError. This timeout must
+// stay below that lock wait so a hung refresh releases the lock before other
+// tabs give up. http-client.test.ts checks the two values against each other.
+export const REFRESH_REQUEST_TIMEOUT_MS = 8_000;
+
+// The code exchange does not hold the refresh lock, so it can wait longer.
+const CODE_EXCHANGE_REQUEST_TIMEOUT_MS = 30_000;
+
 // HTTP statuses that indicate a transient failure rather than a dead refresh
 // token: request timeouts (408), rate limits (429), and 5xx. On these the
 // session should be preserved and the refresh retried.
@@ -61,6 +71,7 @@ export class HttpClient {
       "/user_management/authenticate",
       {
         useCookie,
+        timeoutMs: REFRESH_REQUEST_TIMEOUT_MS,
         allowNonJsonErrorBody: true,
         createTimeoutError: (cause) =>
           new RefreshError("Timed out refreshing the session.", {
@@ -101,6 +112,7 @@ export class HttpClient {
   }) {
     const { ok, data } = await this.#post("/user_management/authenticate", {
       useCookie,
+      timeoutMs: CODE_EXCHANGE_REQUEST_TIMEOUT_MS,
       createTimeoutError: (cause) =>
         new CodeExchangeError("Timed out exchanging the authorization code.", {
           cause,
@@ -128,16 +140,18 @@ export class HttpClient {
     {
       body,
       useCookie,
+      timeoutMs,
       createTimeoutError,
       allowNonJsonErrorBody = false,
     }: {
       body: Record<string, unknown>;
       useCookie: boolean;
+      timeoutMs: number;
       createTimeoutError: (cause: unknown) => Error;
       allowNonJsonErrorBody?: boolean;
     },
   ) {
-    const signal = AbortSignal.timeout(30_000);
+    const signal = AbortSignal.timeout(timeoutMs);
     let response: Response | undefined;
     try {
       response = await fetch(new URL(path, this.#baseUrl), {

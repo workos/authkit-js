@@ -1,6 +1,16 @@
 import { CodeExchangeError, RefreshError } from "./errors";
-import { HttpClient } from "./http-client";
+import { HttpClient, REFRESH_REQUEST_TIMEOUT_MS } from "./http-client";
+import { DEFAULT_LOCK_TIMEOUT_MS } from "./utils/locking";
 import nock from "nock";
+
+// A fetch that never settles unless aborted, as on a stale connection.
+const hungFetch = (_url: RequestInfo | URL, init?: RequestInit) =>
+  new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => reject(init.signal!.reason));
+  });
+
+const isPending = (promise: Promise<unknown>) =>
+  Promise.race([promise.then(() => false), Promise.resolve().then(() => true)]);
 
 describe("HttpClient", () => {
   let httpClient: HttpClient;
@@ -175,6 +185,85 @@ describe("HttpClient", () => {
         expect(error.cause).toBe(timeoutError);
       },
     );
+  });
+
+  describe("request timeouts and the refresh lock window", () => {
+    let timeoutSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      // Native AbortSignal.timeout uses an internal timer outside Jest's clock,
+      // so time out on the fake clock instead.
+      timeoutSpy = jest
+        .spyOn(AbortSignal, "timeout")
+        .mockImplementation((ms) => {
+          const controller = new AbortController();
+          setTimeout(() => {
+            controller.abort(
+              new DOMException("The operation timed out.", "TimeoutError"),
+            );
+          }, ms);
+          return controller.signal;
+        });
+      jest.spyOn(global, "fetch").mockImplementation(hungFetch);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    const refresh = () =>
+      httpClient.authenticateWithRefreshToken({
+        refreshToken: "fake refresh token",
+        useCookie: false,
+      });
+
+    it("keeps the refresh request timeout below the lock acquisition timeout", () => {
+      expect(REFRESH_REQUEST_TIMEOUT_MS).toBeLessThan(DEFAULT_LOCK_TIMEOUT_MS);
+    });
+
+    it("asks for an 8-second timeout on the refresh request", async () => {
+      const pending = refresh().catch((error) => error);
+      expect(timeoutSpy).toHaveBeenCalledTimes(1);
+      expect(timeoutSpy).toHaveBeenCalledWith(8_000);
+
+      await jest.advanceTimersByTimeAsync(8_000);
+      const error = await pending;
+      expect(error.constructor).toBe(RefreshError);
+      expect(error.isTransient).toBe(true);
+      expect(error.cause).toMatchObject({ name: "TimeoutError" });
+    });
+
+    it("does not abort the refresh request before 8 seconds", async () => {
+      const pending = refresh().catch((error) => error);
+
+      await jest.advanceTimersByTimeAsync(7_999);
+      expect(await isPending(pending)).toBe(true);
+
+      await jest.advanceTimersByTimeAsync(1);
+      expect(await isPending(pending)).toBe(false);
+      expect(await pending).toBeInstanceOf(RefreshError);
+    });
+
+    it("keeps a 30-second timeout on the code exchange, which holds no lock", async () => {
+      const pending = httpClient
+        .authenticateWithCode({
+          code: "fake authorization code",
+          codeVerifier: "fake code verifier",
+          useCookie: false,
+        })
+        .catch((error) => error);
+      expect(timeoutSpy).toHaveBeenCalledTimes(1);
+      expect(timeoutSpy).toHaveBeenCalledWith(30_000);
+
+      await jest.advanceTimersByTimeAsync(29_999);
+      expect(await isPending(pending)).toBe(true);
+
+      await jest.advanceTimersByTimeAsync(1);
+      const error = await pending;
+      expect(error).toBeInstanceOf(CodeExchangeError);
+      expect(error.cause).toMatchObject({ name: "TimeoutError" });
+    });
   });
 
   describe("getAuthorizationUrl", () => {
