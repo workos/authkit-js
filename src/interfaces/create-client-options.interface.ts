@@ -1,7 +1,4 @@
-import {
-  AuthenticationResponse,
-  OnRefreshResponse,
-} from "./authentication-response.interface";
+import { OnRefreshResponse } from "./authentication-response.interface";
 import { createClient } from "../create-client";
 
 export interface CreateClientOptions {
@@ -23,7 +20,8 @@ export interface CreateClientOptions {
   }) => void;
 }
 
-export interface RedirectParams extends AuthenticationResponse {
+/** Like `onRefresh`, the redirect callback deliberately omits the refresh token. */
+export interface RedirectParams extends OnRefreshResponse {
   /**
    * The value passed to `signIn`/`signUp` as `state`, round-tripped through the
    * OAuth redirect.
