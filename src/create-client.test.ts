@@ -10,6 +10,7 @@ import {
   RefreshTimeoutError,
 } from "./errors";
 import { mockLocation, restoreLocation } from "./testing/mock-location";
+import { DEFAULT_LOCK_TIMEOUT_MS } from "./utils/locking";
 import { getClaims } from "./utils/session-data";
 import { storageKeys } from "./utils/storage-keys";
 import nock from "nock";
@@ -280,7 +281,7 @@ describe("create-client", () => {
             expect(mockFetch).toHaveBeenCalledTimes(1);
             const signal = mockFetch.mock.calls[0][1]?.signal;
             expect(signal).toBeDefined();
-            await jest.advanceTimersByTimeAsync(29_999);
+            await jest.advanceTimersByTimeAsync(7_999);
             expect(signal?.aborted).toBe(false);
             expect(initialized).not.toHaveBeenCalled();
 
@@ -1506,6 +1507,101 @@ describe("create-client", () => {
           const { scope: successScope } = nockRefresh();
           const accessToken = await client.getAccessToken();
           expect(accessToken).toMatch(/^eyJ/);
+          successScope.done();
+        });
+
+        it("aborts a hung refresh within the 10-second lock window, releases the lock and preserves the session", async () => {
+          jest.spyOn(console, "debug").mockImplementation();
+          const client = await clientWithExpiredAccessToken();
+          const user = client.getUser();
+          expect(user).not.toBeNull();
+
+          let lockHeld = false;
+          Object.defineProperty(navigator, "locks", {
+            configurable: true,
+            value: {
+              request: async (
+                _name: string,
+                _options: LockOptions,
+                callback: () => unknown,
+              ) => {
+                lockHeld = true;
+                try {
+                  return await callback();
+                } finally {
+                  lockHeld = false;
+                }
+              },
+            },
+          });
+          // A fetch that never settles unless aborted, as on a stale connection.
+          const fetchMock = jest.spyOn(global, "fetch").mockImplementationOnce(
+            (_url, init) =>
+              new Promise((_resolve, reject) => {
+                init?.signal?.addEventListener("abort", () =>
+                  reject(init.signal!.reason),
+                );
+              }),
+          );
+
+          jest.useFakeTimers();
+          try {
+            // Native AbortSignal.timeout uses an internal timer outside Jest's clock.
+            const timeoutSpy = jest
+              .spyOn(AbortSignal, "timeout")
+              .mockImplementation((ms) => {
+                const controller = new AbortController();
+                setTimeout(() => {
+                  controller.abort(
+                    new DOMException(
+                      "The operation timed out.",
+                      "TimeoutError",
+                    ),
+                  );
+                }, ms);
+                return controller.signal;
+              });
+
+            let settled = false;
+            const pending = client
+              .getAccessToken()
+              .catch((error) => error)
+              .finally(() => {
+                settled = true;
+              });
+
+            await jest.advanceTimersByTimeAsync(7_999);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(lockHeld).toBe(true);
+            expect(settled).toBe(false);
+
+            // Advance to 9,999ms, just before a tab that started waiting for
+            // the lock when this refresh began would give up.
+            await jest.advanceTimersByTimeAsync(
+              DEFAULT_LOCK_TIMEOUT_MS - 8_000,
+            );
+            expect(settled).toBe(true);
+            expect(lockHeld).toBe(false);
+
+            const error = await pending;
+            expect(error).toBeInstanceOf(RefreshError);
+            expect(error.isTransient).toBe(true);
+            expect(error.cause).toMatchObject({ name: "TimeoutError" });
+            expect(client.getUser()).toEqual(user);
+
+            timeoutSpy.mockRestore();
+          } finally {
+            jest.useRealTimers();
+          }
+
+          // The lock was released and the session kept, so the next refresh
+          // goes through.
+          const { scope: successScope } = nockRefresh({
+            accessTokenClaims: { jti: "refreshed-token" },
+          });
+          const accessToken = await client.getAccessToken();
+          expect(getClaims(accessToken).jti).toEqual("refreshed-token");
+          expect(lockHeld).toBe(false);
           successScope.done();
         });
       });
