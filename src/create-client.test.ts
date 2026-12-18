@@ -9,6 +9,7 @@ import {
   RefreshError,
   RefreshTimeoutError,
 } from "./errors";
+import type { RedirectParams } from "./interfaces/create-client-options.interface";
 import { mockLocation, restoreLocation } from "./testing/mock-location";
 import { getClaims } from "./utils/session-data";
 import { storageKeys } from "./utils/storage-keys";
@@ -177,6 +178,94 @@ describe("create-client", () => {
           );
           expect(location.search).toBe("");
           nockScope.done();
+        });
+
+        it("calls onRedirectCallback without the refresh token", async () => {
+          const state = { returnTo: "/dashboard" };
+          const url = new URL(location.href);
+          url.searchParams.set("state", JSON.stringify(state));
+          history.replaceState(null, "", url);
+          sessionStorage.setItem(storageKeys.codeVerifier, "code_verifier");
+          const accessToken = mockAccessToken({ jti: "fake-access-token" });
+          const scope = nock("https://api.workos.com")
+            .post("/user_management/authenticate", {
+              code: "code_123",
+              client_id: "client_123abc",
+              grant_type: "authorization_code",
+              code_verifier: "code_verifier",
+            })
+            .reply(200, {
+              user: { id: "user_123abc" },
+              access_token: accessToken,
+              refresh_token: "fake-refresh-token-for-tests",
+              authentication_method: "Password",
+            });
+          const onRedirectCallback = jest.fn((params: RedirectParams) => {
+            // @ts-expect-error refreshToken is not part of RedirectParams.
+            void params.refreshToken;
+          });
+
+          client = await createClient("client_123abc", {
+            redirectUri: "https://example.com/callback",
+            onRedirectCallback,
+          });
+
+          scope.done();
+          expect(onRedirectCallback).toHaveBeenCalledTimes(1);
+          const [arg] = onRedirectCallback.mock.calls[0];
+          expect(arg).not.toHaveProperty("refreshToken");
+          expect(arg).toMatchObject({
+            user: { id: "user_123abc" },
+            accessToken,
+            authenticationMethod: "Password",
+            state,
+          });
+        });
+
+        it("keeps the refresh token for later refreshes after a redirect sign-in", async () => {
+          const refreshToken = "fake-refresh-token-for-tests";
+          const refreshedAccessToken = mockAccessToken({
+            jti: "fake-refreshed-access-token",
+          });
+          sessionStorage.setItem(storageKeys.codeVerifier, "code_verifier");
+          const scope = nock("https://api.workos.com")
+            .post("/user_management/authenticate", {
+              code: "code_123",
+              client_id: "client_123abc",
+              grant_type: "authorization_code",
+              code_verifier: "code_verifier",
+            })
+            .reply(200, {
+              user: { id: "user_123abc" },
+              access_token: mockAccessToken({ jti: "fake-access-token" }),
+              refresh_token: refreshToken,
+            })
+            .post("/user_management/authenticate", {
+              client_id: "client_123abc",
+              grant_type: "refresh_token",
+              refresh_token: refreshToken,
+            })
+            .reply(200, {
+              user: { id: "user_123abc" },
+              access_token: refreshedAccessToken,
+              refresh_token: "fake-rotated-refresh-token-for-tests",
+            });
+
+          try {
+            client = await createClient("client_123abc", {
+              redirectUri: "https://example.com/callback",
+              devMode: true,
+            });
+
+            await expect(
+              client.getAccessToken({ forceRefresh: true }),
+            ).resolves.toBe(refreshedAccessToken);
+            scope.done();
+          } finally {
+            localStorage.removeItem(
+              `${storageKeys.refreshToken}:client_123abc`,
+            );
+          }
         });
       });
     });

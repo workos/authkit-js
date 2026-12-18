@@ -333,7 +333,9 @@ export class Client {
               clientId: this.#clientId,
             });
             this.#onRefresh(authenticationResponse);
-            this.#onRedirectCallback({ state, ...authenticationResponse });
+            const { refreshToken: _refreshToken, ...withoutRefreshToken } =
+              authenticationResponse;
+            this.#onRedirectCallback({ state, ...withoutRefreshToken });
           }
         } catch (error) {
           this.#state = { tag: "ERROR" };
